@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opspilot-config
+  namespace: opspilot
+data:
+  APP_ENV: "production"
+  LOG_LEVEL: "INFO"
+  AWS_REGION: "ap-south-1"
+  SQS_QUEUE_URL: "https://sqs.ap-south-1.amazonaws.com/ACCOUNT_ID/opspilot-tickets"
+  GEMINI_MODEL: "gemini-2.5-flash"
+  EMBEDDING_MODEL: "gemini-embedding-001"
+  EMBEDDING_DIMENSIONS: "768"
+  LLM_PROVIDER: "auto"
+  CORS_ORIGINS: "https://opspilot.example.com"

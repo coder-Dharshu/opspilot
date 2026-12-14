@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OpsPilotSQSAccess",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:SendMessage",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl"
+      ],
+      "Resource": [
+        "arn:aws:sqs:ap-south-1:ACCOUNT_ID:opspilot-tickets",
+        "arn:aws:sqs:ap-south-1:ACCOUNT_ID:opspilot-tickets-dlq"
+      ]
+    }
+  ]
+}

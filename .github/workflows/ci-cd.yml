@@ -1,0 +1,126 @@
+name: OpsPilot CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: ap-south-1
+  EKS_CLUSTER_NAME: opspilot-eks
+
+jobs:
+  backend-tests-and-migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: opspilot
+          POSTGRES_PASSWORD: opspilot
+          POSTGRES_DB: opspilot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U opspilot -d opspilot_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://opspilot:opspilot@localhost:5432/opspilot_test
+      LLM_PROVIDER: mock
+      AWS_REGION: ap-south-1
+      SQS_QUEUE_URL: http://localhost:4566/000000000000/opspilot-tickets
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Python packages
+        run: |
+          pip install -e ./packages/opspilot_common -e "./apps/api[dev]" -e ./apps/worker
+
+      - name: Verify Alembic migrations
+        working-directory: apps/api
+        run: alembic upgrade head
+
+      - name: Run pytest suite
+        working-directory: apps/api
+        run: pytest -v
+
+  web-and-k8s-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Typecheck & build Next.js dashboard
+        working-directory: apps/web
+        run: |
+          npm install
+          npm run typecheck
+          npm run lint
+          npm run build
+
+      - name: Validate Kustomize manifests
+        run: |
+          kubectl kustomize infra/k8s/base >/dev/null
+          kubectl kustomize infra/k8s/overlays/kind-local >/dev/null
+          kubectl kustomize infra/k8s/overlays/aws-prod >/dev/null
+
+  deploy-aws-eks:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [backend-tests-and-migrations, web-and-k8s-validation]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push ECR images tagged by Git SHA
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -f apps/api/Dockerfile -t "$REGISTRY/opspilot-api:$IMAGE_TAG" .
+          docker build -f apps/worker/Dockerfile -t "$REGISTRY/opspilot-worker:$IMAGE_TAG" .
+          docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_API_URL="${{ vars.NEXT_PUBLIC_API_URL }}" -t "$REGISTRY/opspilot-web:$IMAGE_TAG" .
+          docker push "$REGISTRY/opspilot-api:$IMAGE_TAG"
+          docker push "$REGISTRY/opspilot-worker:$IMAGE_TAG"
+          docker push "$REGISTRY/opspilot-web:$IMAGE_TAG"
+
+      - name: Deploy to EKS and verify zero-downtime rollout
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
+          cd infra/k8s/overlays/aws-prod
+          kustomize edit set image \
+            opspilot-api="$REGISTRY/opspilot-api:$IMAGE_TAG" \
+            opspilot-worker="$REGISTRY/opspilot-worker:$IMAGE_TAG" \
+            opspilot-web="$REGISTRY/opspilot-web:$IMAGE_TAG"
+          kubectl apply -k .
+          kubectl rollout status deployment/opspilot-api -n opspilot --timeout=180s
+          kubectl rollout status deployment/opspilot-worker -n opspilot --timeout=180s
+          kubectl rollout status deployment/opspilot-web -n opspilot --timeout=180s

@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opspilot-worker
+  namespace: opspilot
+  labels:
+    app: opspilot-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opspilot-worker
+  template:
+    metadata:
+      labels:
+        app: opspilot-worker
+    spec:
+      serviceAccountName: opspilot-sa
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: opspilot-worker:latest
+          envFrom:
+            - configMapRef:
+                name: opspilot-config
+            - secretRef:
+                name: opspilot-secrets
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: 1000m
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,17 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+node_modules/
+.next/
+*.tsbuildinfo
+next-env.d.ts
+dist/
+build/
+*.egg-info/
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars

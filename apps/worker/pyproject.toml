@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opspilot-worker"
+version = "0.1.0"
+description = "Async SQS consumer and LangGraph human-in-the-loop triage pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "opspilot-common",
+    "langgraph>=0.2.50",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["opspilot_worker*"]

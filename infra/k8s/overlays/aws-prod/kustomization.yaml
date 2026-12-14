@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+# Update image tags via `kustomize edit set image` in CI/CD before `kubectl apply -k`
+images:
+  - name: opspilot-api
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/opspilot-api
+    newTag: latest
+  - name: opspilot-worker
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/opspilot-worker
+    newTag: latest
+  - name: opspilot-web
+    newName: ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com/opspilot-web
+    newTag: latest
