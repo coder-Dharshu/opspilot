@@ -5,9 +5,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from opspilot_common.ai import AIClient, get_ai_client
+from opspilot_common.auth import AuthenticatedAgent
 from opspilot_common.db import get_db_session
 from opspilot_common.models import KnowledgeChunk
 
+from ..deps import get_current_agent
 from ..schemas import KnowledgeChunkSummary, KnowledgeIngestRequest, KnowledgeIngestResponse
 
 router = APIRouter(tags=["knowledge"])
@@ -74,6 +76,7 @@ async def list_knowledge(
 @router.post("/knowledge/ingest", response_model=KnowledgeIngestResponse)
 async def ingest_knowledge(
     payload: KnowledgeIngestRequest,
+    _agent: AuthenticatedAgent = Depends(get_current_agent),
     session: AsyncSession = Depends(get_db_session),
     ai_client: AIClient = Depends(get_ai),
 ) -> KnowledgeIngestResponse:

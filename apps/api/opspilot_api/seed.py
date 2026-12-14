@@ -156,7 +156,8 @@ async def seed_database() -> None:
                     tokens_used=245,
                     latency_ms=42,
                     approval_status="pending",
-                    idempotency_key=f"{ticket.id}:issue_refund",
+                    triage_attempt=1,
+                    idempotency_key=f"{ticket.id}:attempt:1",
                 )
                 session.add(action)
                 await session.flush()

@@ -52,6 +52,8 @@ services:
     environment:
       APP_ENV: local
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-dev-only-change-me-in-production-32bytes}
+      AGENT_DEMO_PASSCODE: ${AGENT_DEMO_PASSCODE:-opspilot-dev}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-opspilot}:${POSTGRES_PASSWORD:-opspilot}@postgres:5432/${POSTGRES_DB:-opspilot}
       AWS_REGION: ${AWS_REGION:-ap-south-1}
       AWS_ENDPOINT_URL: http://localstack:4566
@@ -85,6 +87,8 @@ services:
     environment:
       APP_ENV: local
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-dev-only-change-me-in-production-32bytes}
+      AGENT_DEMO_PASSCODE: ${AGENT_DEMO_PASSCODE:-opspilot-dev}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-opspilot}:${POSTGRES_PASSWORD:-opspilot}@postgres:5432/${POSTGRES_DB:-opspilot}
       AWS_REGION: ${AWS_REGION:-ap-south-1}
       AWS_ENDPOINT_URL: http://localstack:4566

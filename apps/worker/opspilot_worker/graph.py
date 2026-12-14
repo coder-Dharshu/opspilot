@@ -3,12 +3,17 @@ from typing import Any, TypedDict
 from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from opspilot_common.ai import AIClient, TriageDecision
+from opspilot_common.ai import AIClient, TriageDecision, validate_uuid
 from opspilot_common.models import AuditLog, Order, ProposedAction, Ticket, User
+from opspilot_common.policy import (
+    PolicyViolationError,
+    validate_refund_policy,
+    validate_trial_extension_policy,
+)
 from opspilot_common.rag import hybrid_search_knowledge
 
 
@@ -123,29 +128,88 @@ def build_triage_graph(
     async def persist_and_interrupt(state: TriageState) -> TriageState:
         ticket_id = state["ticket_id"]
         decision = TriageDecision.model_validate(state["decision"])
-        idempotency_key = f"{ticket_id}:{decision.action_type}"
+        action_type = decision.action_type
         payload = decision.action_payload.model_dump(exclude_none=True)
+        reasoning = decision.reasoning
 
         async with session_factory() as session:
             async with session.begin():
+                ticket = (
+                    (
+                        await session.execute(
+                            select(Ticket).where(Ticket.id == ticket_id).with_for_update()
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if ticket is None:
+                    raise ValueError(f"Ticket {ticket_id} not found")
+
+                # Server-side policy guardrail before persisting proposed mutations (prompt-injection defense)
+                if action_type == "issue_refund":
+                    order_uuid = validate_uuid(payload.get("order_id"))
+                    order = await session.get(Order, order_uuid) if order_uuid else None
+                    try:
+                        if order is None:
+                            raise PolicyViolationError("Referenced order_id does not exist")
+                        raw_amt = payload.get("amount_paise")
+                        validate_refund_policy(
+                            order=order,
+                            ticket_user_id=ticket.user_id,
+                            requested_amount_paise=int(raw_amt) if raw_amt is not None else None,
+                        )
+                    except PolicyViolationError as exc:
+                        reasoning = f"[POLICY GUARDRAIL BLOCKED REFUND: {exc}] {reasoning}"
+                        action_type = "none"
+                        payload = {"blocked_action": "issue_refund", "block_reason": str(exc)}
+
+                elif action_type == "extend_trial":
+                    user = await session.get(User, ticket.user_id)
+                    extend_days = int(payload.get("extend_days") or 7)
+                    try:
+                        if user is None:
+                            raise PolicyViolationError("User not found")
+                        validate_trial_extension_policy(user=user, extend_days=extend_days)
+                    except PolicyViolationError as exc:
+                        reasoning = f"[POLICY GUARDRAIL BLOCKED TRIAL EXTENSION: {exc}] {reasoning}"
+                        action_type = "none"
+                        payload = {"blocked_action": "extend_trial", "block_reason": str(exc)}
+
+                max_attempt = (
+                    await session.execute(
+                        select(func.coalesce(func.max(ProposedAction.triage_attempt), 0)).where(
+                            ProposedAction.ticket_id == ticket_id
+                        )
+                    )
+                ).scalar_one()
+                attempt = int(max_attempt) + 1
+                idempotency_key = f"{ticket_id}:attempt:{attempt}"
+
+                # Partial unique index uq_proposed_actions_one_pending_per_ticket enforces at most
+                # one pending proposal per ticket even if SQS redelivery yields a different action_type.
                 stmt = (
                     pg_insert(ProposedAction)
                     .values(
                         ticket_id=ticket_id,
-                        action_type=decision.action_type,
+                        action_type=action_type,
                         payload=payload,
                         draft_reply=decision.draft_reply,
                         original_draft_reply=decision.draft_reply,
                         edited_by_human=False,
-                        reasoning=decision.reasoning,
+                        reasoning=reasoning,
                         retrieved_chunks=state.get("retrieved_chunks", []),
                         model_name=state["model_name"],
                         tokens_used=state["tokens_used"],
                         latency_ms=state["latency_ms"],
                         approval_status="pending",
+                        triage_attempt=attempt,
                         idempotency_key=idempotency_key,
                     )
-                    .on_conflict_do_nothing(index_elements=["idempotency_key"])
+                    .on_conflict_do_nothing(
+                        index_elements=["ticket_id"],
+                        index_where=text("approval_status = 'pending'"),
+                    )
                     .returning(ProposedAction.id)
                 )
                 inserted_id = (await session.execute(stmt)).scalar_one_or_none()
@@ -154,7 +218,8 @@ def build_triage_graph(
                         (
                             await session.execute(
                                 select(ProposedAction).where(
-                                    ProposedAction.idempotency_key == idempotency_key
+                                    ProposedAction.ticket_id == ticket_id,
+                                    ProposedAction.approval_status == "pending",
                                 )
                             )
                         )
@@ -165,38 +230,29 @@ def build_triage_graph(
                 else:
                     action_id = inserted_id
 
-                ticket = (
-                    (
-                        await session.execute(
-                            select(Ticket).where(Ticket.id == ticket_id).with_for_update()
+                prev_status = ticket.status
+                ticket.status = "awaiting_approval"
+                ticket.priority = decision.priority
+                ticket.category = decision.category
+
+                if inserted_id is not None:
+                    session.add(
+                        AuditLog(
+                            ticket_id=ticket.id,
+                            action_id=action_id,
+                            actor_id="langgraph-worker",
+                            event_type="triage_proposed",
+                            before_state={"status": prev_status},
+                            after_state={
+                                "status": "awaiting_approval",
+                                "action_type": action_type,
+                                "approval_status": "pending",
+                                "triage_attempt": attempt,
+                                "model_name": state["model_name"],
+                                "tokens_used": state["tokens_used"],
+                            },
                         )
                     )
-                    .scalars()
-                    .first()
-                )
-                if ticket is not None:
-                    prev_status = ticket.status
-                    ticket.status = "awaiting_approval"
-                    ticket.priority = decision.priority
-                    ticket.category = decision.category
-
-                    if inserted_id is not None:
-                        session.add(
-                            AuditLog(
-                                ticket_id=ticket.id,
-                                action_id=action_id,
-                                actor_id="langgraph-worker",
-                                event_type="triage_proposed",
-                                before_state={"status": prev_status},
-                                after_state={
-                                    "status": "awaiting_approval",
-                                    "action_type": decision.action_type,
-                                    "approval_status": "pending",
-                                    "model_name": state["model_name"],
-                                    "tokens_used": state["tokens_used"],
-                                },
-                            )
-                        )
 
         return {"action_id": str(action_id) if action_id else None}
 

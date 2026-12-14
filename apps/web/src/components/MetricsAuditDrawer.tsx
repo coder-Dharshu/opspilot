@@ -67,9 +67,9 @@ export function MetricsAuditDrawer({ open, onClose }: Props) {
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <StatCard label="Total Tickets" value={String(metrics.total_tickets)} />
                 <StatCard label="Awaiting Approval" value={String(metrics.awaiting_approval)} accent="amber" />
+                <StatCard label="Manual Review" value={String(metrics.needs_manual_review)} />
                 <StatCard label="Resolved" value={String(metrics.resolved)} accent="emerald" />
                 <StatCard label="Avg AI Latency" value={`${metrics.avg_latency_ms} ms`} />
-                <StatCard label="Total Tokens" value={metrics.total_tokens_used.toLocaleString()} />
                 <StatCard
                   label="Approval / Edit Rate"
                   value={`${metrics.approval_rate}% / ${metrics.human_edit_rate}%`}

@@ -5,6 +5,7 @@ from opspilot_common.config import get_settings
 
 from .routers import (
     actions_router,
+    auth_router,
     health_router,
     knowledge_router,
     metrics_router,
@@ -30,6 +31,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(health_router)
+    app.include_router(auth_router)
     app.include_router(tickets_router)
     app.include_router(actions_router)
     app.include_router(knowledge_router)

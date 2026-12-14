@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -102,7 +103,7 @@ class Ticket(Base):
     __tablename__ = "tickets"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued', 'processing', 'awaiting_approval', 'resolved', 'failed')",
+            "status IN ('queued', 'processing', 'awaiting_approval', 'needs_manual_review', 'resolved', 'failed')",
             name="ck_tickets_status",
         ),
         CheckConstraint(
@@ -147,6 +148,12 @@ class ProposedAction(Base):
             "approval_status IN ('pending', 'approved', 'rejected', 'executed')",
             name="ck_proposed_actions_approval_status",
         ),
+        Index(
+            "uq_proposed_actions_one_pending_per_ticket",
+            "ticket_id",
+            unique=True,
+            postgresql_where=text("approval_status = 'pending'"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
@@ -169,6 +176,7 @@ class ProposedAction(Base):
         String(32), nullable=False, default="pending", index=True
     )
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    triage_attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -177,6 +185,32 @@ class ProposedAction(Base):
 
     ticket: Mapped["Ticket"] = relationship(back_populates="proposed_actions")
     audit_logs: Mapped[list["AuditLog"]] = relationship(back_populates="action")
+
+
+class OutboxEvent(Base):
+    __tablename__ = "outbox_events"
+    __table_args__ = (
+        Index(
+            "ix_outbox_events_unpublished",
+            "next_attempt_at",
+            postgresql_where=text("published_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    aggregate_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    aggregate_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuditLog(Base):

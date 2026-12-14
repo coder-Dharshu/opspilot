@@ -7,7 +7,8 @@ from httpx import ASGITransport, AsyncClient
 from opspilot_api.main import create_app
 from opspilot_api.routers import tickets as tickets_router
 from opspilot_common import db as common_db
-from opspilot_common import queue as common_queue
+from opspilot_common.auth import create_agent_token
+from opspilot_common.config import get_settings
 
 
 @pytest.mark.asyncio
@@ -69,10 +70,18 @@ async def test_create_ticket_returns_404_when_user_missing() -> None:
     app.dependency_overrides[common_db.get_db_session] = _override_session
     app.dependency_overrides[tickets_router.get_queue] = lambda: fake_queue
 
+    settings = get_settings()
+    token = create_agent_token(
+        actor_id="test-agent@opspilot.dev",
+        role="agent",
+        secret_key=settings.auth_secret_key,
+    )
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
             "/tickets",
+            headers={"Authorization": f"Bearer {token}"},
             json={
                 "user_id": str(uuid4()),
                 "subject": "Need refund",

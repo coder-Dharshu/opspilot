@@ -19,6 +19,9 @@ async def get_metrics(session: AsyncSession = Depends(get_db_session)) -> Metric
                 func.coalesce(
                     func.sum(case((Ticket.status == "awaiting_approval", 1), else_=0)), 0
                 ).label("awaiting_approval"),
+                func.coalesce(
+                    func.sum(case((Ticket.status == "needs_manual_review", 1), else_=0)), 0
+                ).label("needs_manual_review"),
                 func.coalesce(func.sum(case((Ticket.status == "queued", 1), else_=0)), 0).label(
                     "queued"
                 ),
@@ -86,6 +89,7 @@ async def get_metrics(session: AsyncSession = Depends(get_db_session)) -> Metric
     return MetricsResponse(
         total_tickets=int(ticket_agg.total or 0),
         awaiting_approval=int(ticket_agg.awaiting_approval or 0),
+        needs_manual_review=int(ticket_agg.needs_manual_review or 0),
         queued=int(ticket_agg.queued or 0),
         processing=int(ticket_agg.processing or 0),
         resolved=int(ticket_agg.resolved or 0),

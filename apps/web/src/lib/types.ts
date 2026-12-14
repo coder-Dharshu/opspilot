@@ -41,6 +41,7 @@ export interface ProposedAction {
   latency_ms: number;
   approval_status: "pending" | "approved" | "rejected" | "executed";
   rejection_reason: string | null;
+  triage_attempt: number;
   idempotency_key: string;
   created_at: string;
   decided_at: string | null;
@@ -62,7 +63,13 @@ export interface TicketListItem {
   user_id: string;
   user_email: string;
   subject: string;
-  status: "queued" | "processing" | "awaiting_approval" | "resolved" | "failed";
+  status:
+    | "queued"
+    | "processing"
+    | "awaiting_approval"
+    | "needs_manual_review"
+    | "resolved"
+    | "failed";
   priority: "low" | "medium" | "high" | "urgent";
   category: string | null;
   created_at: string;
@@ -78,7 +85,13 @@ export interface TicketDetail {
   id: string;
   subject: string;
   body: string;
-  status: "queued" | "processing" | "awaiting_approval" | "resolved" | "failed";
+  status:
+    | "queued"
+    | "processing"
+    | "awaiting_approval"
+    | "needs_manual_review"
+    | "resolved"
+    | "failed";
   priority: "low" | "medium" | "high" | "urgent";
   category: string | null;
   created_at: string;
@@ -93,6 +106,7 @@ export interface TicketDetail {
 export interface MetricsResponse {
   total_tickets: number;
   awaiting_approval: number;
+  needs_manual_review: number;
   queued: number;
   processing: number;
   resolved: number;

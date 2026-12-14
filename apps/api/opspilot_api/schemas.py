@@ -5,6 +5,19 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class AuthTokenRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    passcode: str = Field(min_length=4, max_length=128)
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    actor_id: str
+    role: str
+    expires_in_seconds: int
+
+
 class UserSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -54,6 +67,7 @@ class ProposedActionRead(BaseModel):
     latency_ms: int
     approval_status: str
     rejection_reason: str | None
+    triage_attempt: int
     idempotency_key: str
     created_at: datetime
     decided_at: datetime | None
@@ -82,7 +96,8 @@ class TicketCreate(BaseModel):
 class TicketCreateResponse(BaseModel):
     id: UUID
     status: str
-    sqs_message_id: str
+    outbox_event_id: UUID
+    sqs_message_id: str | None = None
 
 
 class TicketListItem(BaseModel):
@@ -120,12 +135,14 @@ class TicketDetailResponse(BaseModel):
 
 class ApproveActionRequest(BaseModel):
     edited_draft_reply: str | None = None
-    actor_id: str = Field(default="agent-ui", min_length=1, max_length=128)
 
 
 class RejectActionRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=1000)
-    actor_id: str = Field(default="agent-ui", min_length=1, max_length=128)
+
+
+class ResolveTicketRequest(BaseModel):
+    resolution_note: str = Field(min_length=3, max_length=1000)
 
 
 class ActionDecisionResponse(BaseModel):
@@ -158,6 +175,7 @@ class KnowledgeChunkSummary(BaseModel):
 class MetricsResponse(BaseModel):
     total_tickets: int
     awaiting_approval: int
+    needs_manual_review: int
     queued: int
     processing: int
     resolved: int

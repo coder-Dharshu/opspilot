@@ -1,17 +1,21 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from opspilot_common.auth import AuthenticatedAgent
 from opspilot_common.db import get_db_session
-from opspilot_common.models import AuditLog, Order, ProposedAction, Ticket, User
+from opspilot_common.models import AuditLog, Order, OutboxEvent, ProposedAction, Ticket, User
 from opspilot_common.queue import QueueBackend, get_queue_backend
 
+from ..deps import get_current_agent
 from ..schemas import (
     AuditLogRead,
     OrderSummary,
     ProposedActionRead,
+    ResolveTicketRequest,
     TicketCreate,
     TicketCreateResponse,
     TicketDetailResponse,
@@ -26,6 +30,33 @@ def get_queue() -> QueueBackend:
     return get_queue_backend()
 
 
+async def _try_publish_outbox(
+    *,
+    session: AsyncSession,
+    outbox_id: UUID,
+    ticket_id: UUID,
+    queue: QueueBackend,
+) -> str | None:
+    """
+    Best-effort immediate publish after DB commit.
+    If SQS fails or the API crashes mid-call, the outbox sweeper in opspilot-worker retries it.
+    """
+    try:
+        message_id = await queue.enqueue_ticket(ticket_id)
+        async with session.begin():
+            row = await session.get(OutboxEvent, outbox_id)
+            if row is not None and row.published_at is None:
+                row.published_at = datetime.now(timezone.utc)
+        return message_id
+    except Exception as exc:
+        async with session.begin():
+            row = await session.get(OutboxEvent, outbox_id)
+            if row is not None:
+                row.attempts += 1
+                row.last_error = str(exc)
+        return None
+
+
 @router.get("/users", response_model=list[UserSummary])
 async def list_users(session: AsyncSession = Depends(get_db_session)) -> list[UserSummary]:
     rows = (await session.execute(select(User).order_by(User.created_at.asc()))).scalars().all()
@@ -35,6 +66,7 @@ async def list_users(session: AsyncSession = Depends(get_db_session)) -> list[Us
 @router.post("/tickets", response_model=TicketCreateResponse, status_code=status.HTTP_202_ACCEPTED)
 async def create_ticket(
     payload: TicketCreate,
+    agent: AuthenticatedAgent = Depends(get_current_agent),
     session: AsyncSession = Depends(get_db_session),
     queue: QueueBackend = Depends(get_queue),
 ) -> TicketCreateResponse:
@@ -53,41 +85,138 @@ async def create_ticket(
         session.add(ticket)
         await session.flush()
 
+        outbox = OutboxEvent(
+            aggregate_type="ticket",
+            aggregate_id=ticket.id,
+            event_type="ticket.queued",
+            payload={"ticket_id": str(ticket.id)},
+        )
+        session.add(outbox)
+        await session.flush()
+
         session.add(
             AuditLog(
                 ticket_id=ticket.id,
                 action_id=None,
-                actor_id="api",
+                actor_id=agent.actor_id,
                 event_type="ticket_created",
                 before_state={},
                 after_state={"status": "queued", "priority": ticket.priority},
             )
         )
 
-    # Enqueue only after DB commit so the worker always sees the persisted ticket row.
-    try:
-        message_id = await queue.enqueue_ticket(ticket.id)
-    except Exception as exc:
-        async with session.begin():
-            db_ticket = await session.get(Ticket, ticket.id)
-            if db_ticket is not None:
-                db_ticket.status = "failed"
-                session.add(
-                    AuditLog(
-                        ticket_id=ticket.id,
-                        action_id=None,
-                        actor_id="api",
-                        event_type="ticket_enqueue_failed",
-                        before_state={"status": "queued"},
-                        after_state={"status": "failed", "error": str(exc)},
-                    )
-                )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Failed to enqueue ticket to SQS: {exc}",
-        ) from exc
+    sqs_message_id = await _try_publish_outbox(
+        session=session,
+        outbox_id=outbox.id,
+        ticket_id=ticket.id,
+        queue=queue,
+    )
+    return TicketCreateResponse(
+        id=ticket.id,
+        status="queued",
+        outbox_event_id=outbox.id,
+        sqs_message_id=sqs_message_id,
+    )
 
-    return TicketCreateResponse(id=ticket.id, status="queued", sqs_message_id=message_id)
+
+@router.post(
+    "/tickets/{ticket_id}/retriage",
+    response_model=TicketCreateResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retriage_ticket(
+    ticket_id: UUID,
+    agent: AuthenticatedAgent = Depends(get_current_agent),
+    session: AsyncSession = Depends(get_db_session),
+    queue: QueueBackend = Depends(get_queue),
+) -> TicketCreateResponse:
+    async with session.begin():
+        ticket = (
+            (await session.execute(select(Ticket).where(Ticket.id == ticket_id).with_for_update()))
+            .scalars()
+            .first()
+        )
+        if ticket is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+        if ticket.status not in {"needs_manual_review", "failed"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Ticket in status '{ticket.status}' cannot be re-triaged",
+            )
+
+        prev_status = ticket.status
+        ticket.status = "queued"
+        outbox = OutboxEvent(
+            aggregate_type="ticket",
+            aggregate_id=ticket.id,
+            event_type="ticket.retriage",
+            payload={"ticket_id": str(ticket.id)},
+        )
+        session.add(outbox)
+        await session.flush()
+
+        session.add(
+            AuditLog(
+                ticket_id=ticket.id,
+                action_id=None,
+                actor_id=agent.actor_id,
+                event_type="ticket_retriage_queued",
+                before_state={"status": prev_status},
+                after_state={"status": "queued"},
+            )
+        )
+
+    sqs_message_id = await _try_publish_outbox(
+        session=session,
+        outbox_id=outbox.id,
+        ticket_id=ticket.id,
+        queue=queue,
+    )
+    return TicketCreateResponse(
+        id=ticket.id,
+        status="queued",
+        outbox_event_id=outbox.id,
+        sqs_message_id=sqs_message_id,
+    )
+
+
+@router.post("/tickets/{ticket_id}/resolve")
+async def resolve_ticket_manually(
+    ticket_id: UUID,
+    body: ResolveTicketRequest,
+    agent: AuthenticatedAgent = Depends(get_current_agent),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, str]:
+    async with session.begin():
+        ticket = (
+            (await session.execute(select(Ticket).where(Ticket.id == ticket_id).with_for_update()))
+            .scalars()
+            .first()
+        )
+        if ticket is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+        if ticket.status == "resolved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Ticket is already resolved"
+            )
+
+        prev_status = ticket.status
+        ticket.status = "resolved"
+        session.add(
+            AuditLog(
+                ticket_id=ticket.id,
+                action_id=None,
+                actor_id=agent.actor_id,
+                event_type="ticket_resolved_manually",
+                before_state={"status": prev_status},
+                after_state={
+                    "status": "resolved",
+                    "resolution_note": body.resolution_note.strip(),
+                },
+            )
+        )
+    return {"id": str(ticket_id), "status": "resolved"}
 
 
 @router.get("/tickets", response_model=list[TicketListItem])

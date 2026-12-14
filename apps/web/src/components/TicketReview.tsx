@@ -17,6 +17,8 @@ import {
   fetchTicketDetail,
   formatINRFromPaise,
   rejectAction,
+  resolveTicketManually,
+  retriageTicket,
 } from "@/lib/api";
 import type { TicketDetail } from "@/lib/types";
 import { PriorityBadge, StatusBadge } from "./TicketQueue";
@@ -25,6 +27,7 @@ export function TicketReview({ ticketId }: { ticketId: string }) {
   const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [draftReply, setDraftReply] = useState("");
   const [rejectReason, setRejectReason] = useState("");
+  const [resolutionNote, setResolutionNote] = useState("");
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -73,11 +76,44 @@ export function TicketReview({ ticketId }: { ticketId: string }) {
     setBanner(null);
     try {
       await rejectAction(detail.proposed_action.id, rejectReason.trim());
-      setBanner("Proposal rejected and logged to immutable audit trail.");
+      setBanner("Proposal rejected. Ticket moved to needs_manual_review.");
       setShowRejectBox(false);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Rejection failed");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRetriage() {
+    if (!detail) return;
+    setSubmitting(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await retriageTicket(detail.id);
+      setBanner("Ticket re-queued via transactional outbox for fresh AI triage.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Re-triage failed");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleManualResolve() {
+    if (!detail || resolutionNote.trim().length < 3) return;
+    setSubmitting(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await resolveTicketManually(detail.id, resolutionNote.trim());
+      setBanner("Ticket resolved manually and logged to immutable audit trail.");
+      setResolutionNote("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Manual resolution failed");
     } finally {
       setSubmitting(false);
     }
@@ -344,11 +380,48 @@ export function TicketReview({ ticketId }: { ticketId: string }) {
                     )}
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-slate-400">
-                    Decision finalized at{" "}
-                    {action.decided_at ? new Date(action.decided_at).toLocaleString() : "—"}.
-                    {action.rejection_reason && (
-                      <div className="mt-1 text-rose-300">Reason: {action.rejection_reason}</div>
+                  <div className="space-y-3">
+                    <div className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-slate-400">
+                      Decision finalized at{" "}
+                      {action.decided_at ? new Date(action.decided_at).toLocaleString() : "—"}.
+                      {action.rejection_reason && (
+                        <div className="mt-1 text-rose-300">Reason: {action.rejection_reason}</div>
+                      )}
+                    </div>
+
+                    {(detail.status === "needs_manual_review" || detail.status === "failed") && (
+                      <div className="space-y-2.5 rounded-lg border border-purple-700/40 bg-purple-950/20 p-3.5">
+                        <div className="text-xs font-medium text-purple-200">
+                          Ticket Open for Manual Handling / Re-triage
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={handleRetriage}
+                            className="rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-50"
+                          >
+                            Re-run AI Triage
+                          </button>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={resolutionNote}
+                            onChange={(e) => setResolutionNote(e.target.value)}
+                            placeholder="Manual resolution summary..."
+                            className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={submitting || resolutionNote.trim().length < 3}
+                            onClick={handleManualResolve}
+                            className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                          >
+                            Resolve Manually
+                          </button>
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}

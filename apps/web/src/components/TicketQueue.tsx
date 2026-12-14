@@ -6,10 +6,12 @@ import {
   ArrowRight,
   BarChart3,
   Bot,
+  KeyRound,
+  LogOut,
   Plus,
   RefreshCw,
 } from "lucide-react";
-import { fetchTickets } from "@/lib/api";
+import { clearAgentSession, fetchTickets, getStoredAgentSession, loginAgent } from "@/lib/api";
 import type { TicketListItem } from "@/lib/types";
 import { MetricsAuditDrawer } from "./MetricsAuditDrawer";
 import { NewTicketModal } from "./NewTicketModal";
@@ -17,6 +19,7 @@ import { NewTicketModal } from "./NewTicketModal";
 const STATUS_TABS = [
   { key: "all", label: "All" },
   { key: "awaiting_approval", label: "Awaiting Approval" },
+  { key: "needs_manual_review", label: "Manual Review" },
   { key: "queued", label: "Queued" },
   { key: "processing", label: "Processing" },
   { key: "resolved", label: "Resolved" },
@@ -30,6 +33,11 @@ export function TicketQueue() {
   const [error, setError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
+  const [agentEmail, setAgentEmail] = useState<string | null>(null);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("ops.lead@opspilot.dev");
+  const [loginPasscode, setLoginPasscode] = useState("opspilot-dev");
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const loadTickets = useCallback(async () => {
     setError(null);
@@ -44,10 +52,24 @@ export function TicketQueue() {
   }, [statusFilter]);
 
   useEffect(() => {
+    const { actorId } = getStoredAgentSession();
+    setAgentEmail(actorId);
     loadTickets();
     const timer = setInterval(loadTickets, 5000);
     return () => clearInterval(timer);
   }, [loadTickets]);
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    try {
+      const session = await loginAgent(loginEmail, loginPasscode);
+      setAgentEmail(session.actor_id);
+      setLoginOpen(false);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Sign-in failed");
+    }
+  }
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -65,6 +87,29 @@ export function TicketQueue() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {agentEmail ? (
+            <button
+              type="button"
+              onClick={() => {
+                clearAgentSession();
+                setAgentEmail(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/50 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-300 hover:bg-emerald-900/40"
+              title="Signed in via Bearer JWT (click to sign out)"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              {agentEmail}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setLoginOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600/50 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-300 hover:bg-amber-900/40"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              Agent Sign-In
+            </button>
+          )}
           <button
             type="button"
             onClick={() => loadTickets()}
@@ -91,6 +136,41 @@ export function TicketQueue() {
           </button>
         </div>
       </header>
+
+      {loginOpen && (
+        <form
+          onSubmit={handleLogin}
+          className="mt-4 flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4"
+        >
+          <div>
+            <label className="mb-1 block text-xs text-slate-400">Agent Email</label>
+            <input
+              type="email"
+              required
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-slate-400">Passcode</label>
+            <input
+              type="password"
+              required
+              value={loginPasscode}
+              onChange={(e) => setLoginPasscode(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+            />
+          </div>
+          <button
+            type="submit"
+            className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+          >
+            Issue JWT
+          </button>
+          {authError && <span className="text-xs text-rose-300">{authError}</span>}
+        </form>
+      )}
 
       <div className="mt-6 flex flex-wrap gap-2">
         {STATUS_TABS.map((tab) => (
@@ -200,6 +280,7 @@ export function TicketQueue() {
 export function StatusBadge({ status }: { status: string }) {
   const styles: Record<string, string> = {
     awaiting_approval: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    needs_manual_review: "bg-purple-500/15 text-purple-300 border-purple-500/30",
     queued: "bg-slate-700/40 text-slate-300 border-slate-600/40",
     processing: "bg-sky-500/15 text-sky-300 border-sky-500/30",
     resolved: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",

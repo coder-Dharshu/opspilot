@@ -9,6 +9,17 @@ class Settings(BaseSettings):
     app_env: str = "local"
     log_level: str = "INFO"
 
+    # Authentication (HS256 JWT for agent & admin identities)
+    auth_secret_key: str = "dev-only-change-me-in-production-32bytes"
+    auth_token_ttl_minutes: int = 480
+    agent_demo_passcode: str = "opspilot-dev"
+
+    # Server-side Policy Guardrails
+    refund_window_days: int = 7
+    late_delivery_days: int = 10
+    max_auto_refund_paise: int = 2_500_000  # ₹25,000 cap
+    max_trial_extend_days: int = 14
+
     # PostgreSQL + pgvector
     database_url: str = "postgresql+asyncpg://opspilot:opspilot@localhost:5432/opspilot"
     db_pool_size: int = 10

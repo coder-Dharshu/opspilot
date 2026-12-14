@@ -1,11 +1,14 @@
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
+from opspilot_common.auth import create_agent_token
+from opspilot_common.config import get_settings
 from opspilot_common.db import create_engine_and_sessionmaker
 from opspilot_common.models import Order, ProposedAction, Ticket, User
 from opspilot_api.main import create_app
@@ -47,6 +50,7 @@ async def test_concurrent_approval_for_update_allows_only_one_winner() -> None:
                         user_id=user_id,
                         amount_paise=149900,
                         status="delivered",
+                        delivered_at=datetime.now(timezone.utc) - timedelta(days=2),
                     )
                 )
                 session.add(
@@ -74,7 +78,8 @@ async def test_concurrent_approval_for_update_allows_only_one_winner() -> None:
                         tokens_used=100,
                         latency_ms=25,
                         approval_status="pending",
-                        idempotency_key=f"{ticket_id}:issue_refund",
+                        triage_attempt=1,
+                        idempotency_key=f"{ticket_id}:attempt:1",
                     )
                 )
 
@@ -87,13 +92,17 @@ async def test_concurrent_approval_for_update_allows_only_one_winner() -> None:
 
         app.dependency_overrides[common_db.get_db_session] = _override_session
 
+        settings = get_settings()
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             responses = await asyncio.gather(
                 *(
                     client.post(
                         f"/actions/{action_id}/approve",
-                        json={"edited_draft_reply": "Refund approved!", "actor_id": f"agent-{i}"},
+                        headers={
+                            "Authorization": f"Bearer {create_agent_token(actor_id=f'agent-{i}@opspilot.dev', role='agent', secret_key=settings.auth_secret_key)}"
+                        },
+                        json={"edited_draft_reply": "Refund approved!"},
                     )
                     for i in range(5)
                 )
